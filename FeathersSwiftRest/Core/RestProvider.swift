@@ -7,13 +7,11 @@
 //
 
 import Foundation
-import Alamofire
-import enum Result.Result
-import enum Result.NoError
+@preconcurrency import Alamofire
 import Feathers
-import ReactiveSwift
+@preconcurrency import ReactiveSwift
 
-final public class RestProvider: Provider {
+final public class RestProvider: Provider, @unchecked Sendable {
 
     public var supportsRealtimeEvents: Bool {
         return false
@@ -30,25 +28,22 @@ final public class RestProvider: Provider {
     }
 
     public func request(endpoint: Endpoint) -> SignalProducer<Response, AnyFeathersError> {
-        return SignalProducer { [weak self] observer, disposable in
-            guard let vSelf = self else {
-                observer.sendInterrupted()
-                return
-            }
+        return SignalProducer { observer, lifetime in
+            let vSelf = self
             let request = vSelf.buildRequest(from: endpoint)
-            Alamofire.request(request)
+            AF.request(request)
                 .validate()
-                .response(responseSerializer: DataRequest.jsonResponseSerializer()) { [weak self] response in
+                .responseData { [weak self] response in
                     guard let vSelf = self else { return }
-                    let result = vSelf.handleResponse(response)
-                    if let error = result.error {
-                        observer.send(error: error)
-                    } else if let response = result.value {
+                    let result = vSelf.handleDataResponse(response)
+                    switch result {
+                    case .success(let response):
                         observer.send(value: response)
-                    } else {
-                        observer.send(error: AnyFeathersError(FeathersNetworkError.unknown))
+                        observer.sendCompleted()
+                    case .failure(let error):
+                        observer.send(error: error)
                     }
-            }
+                }
         }
     }
 
@@ -60,11 +55,11 @@ final public class RestProvider: Provider {
         return authenticationRequest(path: path, method: .delete, parameters: nil, encoding: URLEncoding.default)
     }
 
-    public func on(event: String) -> Signal<[String : Any], NoError> {
+    public func on(event: String) -> Signal<[String : Any], Never> {
         return .empty
     }
 
-    public func once(event: String) -> Signal<[String : Any], NoError> {
+    public func once(event: String) -> Signal<[String : Any], Never> {
         return .empty
     }
 
@@ -83,23 +78,47 @@ final public class RestProvider: Provider {
     ///   - encoding: Parameter encoding.
     ///   - completion: Completion block.
     private func authenticationRequest(path: String, method: HTTPMethod, parameters: [String: Any]?, encoding: ParameterEncoding) -> SignalProducer<Response, AnyFeathersError>{
-        return SignalProducer { [weak self] observer, disposable in
-            guard let vSelf = self else {
-                observer.sendInterrupted()
-                return
-            }
-            
+        return SignalProducer { observer, lifetime in
+            let vSelf = self
             let pathString = vSelf.baseURL.absoluteString.last == "/" ? String(path.dropFirst()) : path
-            Alamofire.request(vSelf.baseURL.appendingPathComponent(pathString), method: method, parameters: parameters, encoding: encoding)
-                .validate()
-                .response(responseSerializer: DataRequest.jsonResponseSerializer()) { response in
-                    let result = vSelf.handleResponse(response)
-                    if let error = result.error {
-                        observer.send(error: error)
-                    } else if let response = result.value {
-                        observer.send(value: response)
-                    } else {
-                        observer.send(error: AnyFeathersError(FeathersNetworkError.unknown))
+            
+            // Create URLRequest manually to avoid Sendable issues
+            var urlRequest = URLRequest(url: vSelf.baseURL.appendingPathComponent(pathString))
+            urlRequest.httpMethod = method.rawValue
+            
+            // Handle parameters based on encoding
+            if let params = parameters {
+                do {
+                    // Convert [String: Any] to [String: any Sendable] for Alamofire
+                    let sendableParams: [String: any Sendable] = params as! [String: any Sendable]
+                    let encodedRequest = try encoding.encode(urlRequest, with: sendableParams)
+                    AF.request(encodedRequest)
+                        .validate()
+                        .responseData { response in
+                            let result = vSelf.handleDataResponse(response)
+                            switch result {
+                            case .success(let response):
+                                observer.send(value: response)
+                                observer.sendCompleted()
+                            case .failure(let error):
+                                observer.send(error: error)
+                            }
+                        }
+                } catch {
+                    observer.send(error: AnyFeathersError(FeathersNetworkError(error: error)))
+                }
+            } else {
+                AF.request(urlRequest)
+                    .validate()
+                    .responseData { response in
+                        let result = vSelf.handleDataResponse(response)
+                        switch result {
+                        case .success(let response):
+                            observer.send(value: response)
+                            observer.sendCompleted()
+                        case .failure(let error):
+                            observer.send(error: error)
+                        }
                     }
             }
         }
@@ -109,7 +128,7 @@ final public class RestProvider: Provider {
     ///
     /// - Parameter dataResponse: Alamofire data response.
     /// - Returns: Result with an error or a successful response.
-    private func handleResponse(_ dataResponse: DataResponse<Any>) -> Result<Response, AnyFeathersError> {
+    private func handleDataResponse(_ dataResponse: AFDataResponse<Data>) -> Result<Response, AnyFeathersError> {
         // If the status code maps to a feathers error code, return that error.
         if let statusCode = dataResponse.response?.statusCode,
             let feathersError = FeathersNetworkError(statusCode: statusCode) {
@@ -117,22 +136,37 @@ final public class RestProvider: Provider {
         } else if let error = dataResponse.error {
             // If the data response has an error, wrap it and return it.
             return .failure(AnyFeathersError(FeathersNetworkError(error: error)))
-        } else if let value = dataResponse.value {
-            // If the response value is an array, there is no pagination.
-            if let jsonArray = value as? [Any] {
-                return .success(Response(pagination: nil, data: .list(jsonArray)))
-            } else if let jsonDictionary = value as? [String: Any] {
-                // If the value is a json dictionary, it can be one of two cases:
-                // 1: The json object is wrapping the data with pagination information
-                // 2: The response is returning an object right from the server i.e. a GET, POST, etc
-                if let skip = jsonDictionary["skip"] as? Int,
-                    let limit = jsonDictionary["limit"] as? Int,
-                    let total = jsonDictionary["total"] as? Int,
-                    let dataArray = jsonDictionary["data"] as? [Any] {
-                    return .success(Response(pagination: Pagination(total: total, limit: limit, skip: skip), data: .list(dataArray)))
-                } else {
-                    return .success(Response(pagination: nil, data: .object(value)))
-                }
+        } else if let data = dataResponse.data {
+            // Parse JSON from data
+            do {
+                let value = try JSONSerialization.jsonObject(with: data, options: [])
+                return handleJSONResponse(value)
+            } catch {
+                return .failure(AnyFeathersError(FeathersNetworkError(error: error)))
+            }
+        }
+        return .failure(AnyFeathersError(FeathersNetworkError.unknown))
+    }
+    
+    /// Handle the parsed JSON response.
+    ///
+    /// - Parameter value: Parsed JSON value.
+    /// - Returns: Result with an error or a successful response.
+    private func handleJSONResponse(_ value: Any) -> Result<Response, AnyFeathersError> {
+        // If the response value is an array, there is no pagination.
+        if let jsonArray = value as? [Any] {
+            return .success(Response(pagination: nil, data: .list(jsonArray)))
+        } else if let jsonDictionary = value as? [String: Any] {
+            // If the value is a json dictionary, it can be one of two cases:
+            // 1: The json object is wrapping the data with pagination information
+            // 2: The response is returning an object right from the server i.e. a GET, POST, etc
+            if let skip = jsonDictionary["skip"] as? Int,
+                let limit = jsonDictionary["limit"] as? Int,
+                let total = jsonDictionary["total"] as? Int,
+                let dataArray = jsonDictionary["data"] as? [Any] {
+                return .success(Response(pagination: Pagination(total: total, limit: limit, skip: skip), data: .list(dataArray)))
+            } else {
+                return .success(Response(pagination: nil, data: .object(value)))
             }
         }
         return .failure(AnyFeathersError(FeathersNetworkError.unknown))
