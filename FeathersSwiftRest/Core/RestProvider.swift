@@ -180,7 +180,7 @@ final public class RestProvider: Provider, @unchecked Sendable {
         var urlRequest = URLRequest(url: endpoint.url)
         urlRequest.httpMethod = endpoint.method.httpMethod.rawValue
         if let accessToken = endpoint.accessToken {
-            urlRequest.allHTTPHeaderFields = [endpoint.authenticationConfiguration.header: accessToken]
+            urlRequest.allHTTPHeaderFields = [endpoint.authenticationConfiguration.header: "Bearer \(accessToken)"]
         }
         urlRequest.addValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = endpoint.method.data != nil ? try? JSONSerialization.data(withJSONObject: endpoint.method.data!, options: []) : nil
