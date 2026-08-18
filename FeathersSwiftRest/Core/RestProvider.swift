@@ -129,10 +129,10 @@ final public class RestProvider: Provider, @unchecked Sendable {
     /// - Parameter dataResponse: Alamofire data response.
     /// - Returns: Result with an error or a successful response.
     private func handleDataResponse(_ dataResponse: AFDataResponse<Data>) -> Result<Response, AnyFeathersError> {
-        // If the status code maps to a feathers error code, return that error.
-        if let statusCode = dataResponse.response?.statusCode,
-            let feathersError = FeathersNetworkError(statusCode: statusCode) {
-            return .failure(AnyFeathersError(feathersError))
+        // Preserve Feathers error JSON (message, name, …) from 4xx/5xx bodies.
+        if let statusCode = dataResponse.response?.statusCode, statusCode >= 400 {
+            let detail = FeathersHTTPErrorDetail.make(statusCode: statusCode, data: dataResponse.data)
+            return .failure(AnyFeathersError(FeathersNetworkError.underlying(detail)))
         } else if let error = dataResponse.error {
             // If the data response has an error, wrap it and return it.
             return .failure(AnyFeathersError(FeathersNetworkError(error: error)))
