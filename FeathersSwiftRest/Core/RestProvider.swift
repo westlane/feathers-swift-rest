@@ -90,6 +90,7 @@ final public class RestProvider: Provider, @unchecked Sendable {
             if let params = parameters {
                 do {
                     // Convert [String: Any] to [String: any Sendable] for Alamofire
+                    // Bridging for Alamofire: values are JSON primitives at REST auth boundaries.
                     let sendableParams: [String: any Sendable] = params as! [String: any Sendable]
                     let encodedRequest = try encoding.encode(urlRequest, with: sendableParams)
                     AF.request(encodedRequest)
