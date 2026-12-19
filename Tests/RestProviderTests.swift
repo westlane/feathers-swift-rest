@@ -134,6 +134,33 @@ class RestProviderTests: XCTestCase {
             XCTFail("Expected success")
         }
     }
+
+    func testPaginatedResponseAcceptsNSNumberAndDouble() {
+        let jsonDict: [String: Any] = [
+            "total": NSNumber(value: 100),
+            "limit": Double(10),
+            "skip": NSNumber(value: 0),
+            "data": [
+                ["id": 1, "name": "John"]
+            ]
+        ]
+
+        let result = provider.handleJSONResponse(jsonDict)
+
+        switch result {
+        case .success(let response):
+            XCTAssertEqual(response.pagination?.total, 100)
+            XCTAssertEqual(response.pagination?.limit, 10)
+            XCTAssertEqual(response.pagination?.skip, 0)
+            if case .list(let data) = response.data {
+                XCTAssertEqual(data.count, 1)
+            } else {
+                XCTFail("Expected list response data")
+            }
+        case .failure:
+            XCTFail("Expected success")
+        }
+    }
     
     func testSingleObjectResponse() {
         let jsonDict = [
@@ -239,25 +266,3 @@ class RestProviderTests: XCTestCase {
     }
 }
 
-// Extension to make handleJSONResponse testable
-extension RestProvider {
-    func handleJSONResponse(_ value: Any) -> Result<Response, AnyFeathersError> {
-        // If the response value is an array, there is no pagination.
-        if let jsonArray = value as? [Any] {
-            return .success(Response(pagination: nil, data: .list(jsonArray)))
-        } else if let jsonDictionary = value as? [String: Any] {
-            // If the value is a json dictionary, it can be one of two cases:
-            // 1: The json object is wrapping the data with pagination information
-            // 2: The response is returning an object right from the server i.e. a GET, POST, etc
-            if let skip = jsonDictionary["skip"] as? Int,
-                let limit = jsonDictionary["limit"] as? Int,
-                let total = jsonDictionary["total"] as? Int,
-                let dataArray = jsonDictionary["data"] as? [Any] {
-                return .success(Response(pagination: Pagination(total: total, limit: limit, skip: skip), data: .list(dataArray)))
-            } else {
-                return .success(Response(pagination: nil, data: .object(value)))
-            }
-        }
-        return .failure(AnyFeathersError(FeathersNetworkError.unknown))
-    }
-}
