@@ -153,7 +153,7 @@ final public class RestProvider: Provider, @unchecked Sendable {
     ///
     /// - Parameter value: Parsed JSON value.
     /// - Returns: Result with an error or a successful response.
-    private func handleJSONResponse(_ value: Any) -> Result<Response, AnyFeathersError> {
+    func handleJSONResponse(_ value: Any) -> Result<Response, AnyFeathersError> {
         // If the response value is an array, there is no pagination.
         if let jsonArray = value as? [Any] {
             return .success(Response(pagination: nil, data: .list(jsonArray)))
@@ -161,9 +161,9 @@ final public class RestProvider: Provider, @unchecked Sendable {
             // If the value is a json dictionary, it can be one of two cases:
             // 1: The json object is wrapping the data with pagination information
             // 2: The response is returning an object right from the server i.e. a GET, POST, etc
-            if let skip = jsonDictionary["skip"] as? Int,
-                let limit = jsonDictionary["limit"] as? Int,
-                let total = jsonDictionary["total"] as? Int,
+            if let skip = paginationInt(jsonDictionary["skip"]),
+                let limit = paginationInt(jsonDictionary["limit"]),
+                let total = paginationInt(jsonDictionary["total"]),
                 let dataArray = jsonDictionary["data"] as? [Any] {
                 return .success(Response(pagination: Pagination(total: total, limit: limit, skip: skip), data: .list(dataArray)))
             } else {
@@ -171,6 +171,13 @@ final public class RestProvider: Provider, @unchecked Sendable {
             }
         }
         return .failure(AnyFeathersError(FeathersNetworkError.unknown))
+    }
+
+    private func paginationInt(_ value: Any?) -> Int? {
+        if let number = value as? Int { return number }
+        if let number = value as? NSNumber { return number.intValue }
+        if let number = value as? Double { return Int(number) }
+        return nil
     }
 
     /// Build a request from the given endpiont.
